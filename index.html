@@ -74,4 +74,92 @@ input[type=file]{max-width:100%;font-size:12px;color:var(--muted)}
 <main>
 <section class="panel" id="libraryPanel">
   <div class="tabs" id="tabs">
-    <button class="active" data-page="songs">♫ 曲</button
+    <button class="active" data-page="songs">♫ 曲</button><button data-page="albums">▣ アルバム</button><button data-page="artists">♙ アーティスト</button><button data-page="favorites">♡ お気に入り</button><button data-page="playlists">☷ プレイリスト</button><button data-page="secret">🔒 シークレット</button><button data-page="settings">⚙ 設定</button>
+  </div>
+  <div id="libraryView">
+    <div class="toolbar">
+      <input class="search" id="search" type="text" placeholder="曲名・歌い手・アルバムを検索">
+      <select id="sort"><option value="added-desc">追加した順（新しい順）</option><option value="added-asc">追加した順（古い順）</option><option value="name-asc">曲名 あ〜ん / A〜Z</option><option value="name-desc">曲名 ん〜あ / Z〜A</option><option value="date-desc">投稿日が新しい順</option><option value="date-asc">投稿日が古い順</option><option value="album">アルバム順</option></select>
+    </div>
+    <div class="toolbar" style="margin-top:10px"><label class="file-button"><input id="mediaFiles" type="file" accept="audio/*,video/*" multiple></label><button id="addHint" class="ghost">＋ 音楽・動画を追加</button></div>
+    <p class="hint">音楽と動画を同じ一覧に保存するよ。動画はファイルサイズやスマホの空き容量によって保存できない場合があるよ。</p>
+    <div id="list"></div>
+  </div>
+  <div id="collectionView" class="hidden"></div>
+  <div id="secretView" class="hidden"></div>
+  <div id="settingsView" class="hidden"></div>
+</section>
+
+<section class="panel player-screen" id="playerScreen">
+  <div class="toolbar"><button class="ghost" id="backButton">← 一覧に戻る</button><span class="muted" style="margin-left:auto">NOW PLAYING</span></div>
+  <div id="videoArea" class="video-wrap" style="margin-top:13px"><video id="videoPlayer" controls playsinline></video></div>
+  <div id="audioArea" class="audio-art hidden">♫</div>
+  <div class="player-meta"><strong id="playingTitle">曲名</strong><span class="muted" id="playingSub"></span></div>
+  <audio id="audioPlayer" controls style="width:100%;display:none"></audio>
+  <div class="player-controls"><button class="ghost" id="prevButton">⏮</button><button id="playPause">▶ / ❚❚</button><button class="ghost" id="nextButton">⏭</button></div>
+  <div class="toolbar"><button class="ghost" id="playerFavorite">♡ お気に入り</button><button class="ghost" id="editCurrent">✎ 曲情報を編集</button></div>
+</section>
+</main>
+<div class="mini" id="miniPlayer"><div class="cover" id="miniIcon">♫</div><div class="mini-info" id="miniOpen"><div class="mini-title" id="miniTitle">曲名</div><div class="mini-sub" id="miniSub">再生画面を開く</div></div><button class="ghost" id="miniPlay">▶</button><button class="ghost" id="miniClose">×</button></div>
+<nav><button class="active" data-nav="songs"><span>♫</span>曲</button><button data-nav="albums"><span>▣</span>アルバム</button><button data-nav="favorites"><span>♡</span>お気に入り</button><button data-nav="playlists"><span>☷</span>リスト</button><button data-nav="settings"><span>⚙</span>設定</button></nav>
+
+<script>
+const $=id=>document.getElementById(id);
+let db, tracks=[], currentId=null, currentUrl=null, currentPage='songs', currentPlaylistId=null, secretUnlocked=false;
+const audio=$('audioPlayer'), video=$('videoPlayer');
+function openDB(){return new Promise((resolve,reject)=>{
+  // 既存のDB名・tracksストア・version 1を維持。既存音楽を消さずに開く。
+  const req=indexedDB.open('MyMusicDatabase',1);
+  req.onsuccess=()=>{db=req.result;resolve(db)};
+  req.onerror=()=>reject(req.error);
+});}
+function allTracks(){return new Promise((resolve,reject)=>{const r=db.transaction('tracks','readonly').objectStore('tracks').getAll();r.onsuccess=()=>resolve(r.result||[]);r.onerror=()=>reject(r.error)});}
+function updateTrack(item){return new Promise((resolve,reject)=>{const tx=db.transaction('tracks','readwrite');tx.objectStore('tracks').put(item);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error)});}
+function deleteTrack(id){return new Promise((resolve,reject)=>{const tx=db.transaction('tracks','readwrite');tx.objectStore('tracks').delete(id);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error)});}
+function isVideo(t){return (t.kind==='video')||(t.type||'').startsWith('video/');}
+function titleOf(t){return t.title||t.name||'名前のない曲';}
+function safeText(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+async function refresh(){tracks=await allTracks();render();}
+function filteredTracks(){let a=[...tracks],q=$('search').value.trim().toLowerCase();if(q)a=a.filter(t=>[titleOf(t),t.artist,t.album,t.details].join(' ').toLowerCase().includes(q));
+const s=$('sort').value;a.sort((x,y)=>{if(s==='added-asc')return (x.addedAt||0)-(y.addedAt||0);if(s==='name-asc')return titleOf(x).localeCompare(titleOf(y),'ja');if(s==='name-desc')return titleOf(y).localeCompare(titleOf(x),'ja');if(s==='date-desc')return (y.uploadDate||'').localeCompare(x.uploadDate||'');if(s==='date-asc')return (x.uploadDate||'').localeCompare(y.uploadDate||'');if(s==='album')return (x.album||'').localeCompare(y.album||'','ja');return (y.addedAt||0)-(x.addedAt||0)});return a;}
+function render(){if(currentPage==='secret'){renderSecret();return}if(currentPage==='settings'){renderSettings();return}if(['albums','artists','playlists'].includes(currentPage)){renderCollections();return}
+let a=filteredTracks();if(currentPage==='favorites')a=a.filter(t=>t.favorite);
+$('list').innerHTML=a.length?'':'<div class="empty">まだ曲がないよ。上の「音楽・動画を追加」から登録してね♪</div>';
+a.forEach(t=>$('list').appendChild(trackRow(t)));
+}
+function trackRow(t){const row=document.createElement('div');row.className='track';const icon=document.createElement('div');icon.className='cover';icon.textContent=isVideo(t)?'▶':'♫';
+const info=document.createElement('div');info.className='track-info';info.innerHTML=`<div class="track-title">${safeText(titleOf(t))}</div><div class="track-sub">${safeText(t.artist||'アーティスト未設定')} ・ ${safeText(t.album||'アルバム未設定')} ${isVideo(t)?'・動画':'・音楽'}</div>`;
+const actions=document.createElement('div');actions.className='track-actions';const play=document.createElement('button');play.textContent='▶';play.title='再生';play.onclick=()=>playTrack(t.id);const fav=document.createElement('button');fav.className='ghost';fav.textContent=t.favorite?'♥':'♡';fav.onclick=async()=>{t.favorite=!t.favorite;await updateTrack(t);await refresh()};const edit=document.createElement('button');edit.className='ghost';edit.textContent='✎';edit.onclick=()=>editTrack(t);actions.append(play,fav,edit);row.append(icon,info,actions);row.onclick=e=>{if(!e.target.closest('button'))playTrack(t.id)};return row;}
+function showPage(page){currentPage=page;$('playerScreen').classList.remove('show');$('libraryPanel').classList.remove('hidden');$('libraryView').classList.toggle('hidden',!['songs','favorites'].includes(page));$('collectionView').classList.toggle('hidden',!['albums','artists','playlists'].includes(page));$('secretView').classList.toggle('hidden',page!=='secret');$('settingsView').classList.toggle('hidden',page!=='settings');document.querySelectorAll('[data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page===page));document.querySelectorAll('[data-nav]').forEach(b=>b.classList.toggle('active',b.dataset.nav===page));$('search').value='';render();}
+document.querySelectorAll('[data-page],[data-nav]').forEach(b=>b.addEventListener('click',()=>showPage(b.dataset.page||b.dataset.nav)));
+$('search').addEventListener('input',render);$('sort').addEventListener('change',render);
+$('addHint').onclick=()=>$('mediaFiles').click();
+$('mediaFiles').addEventListener('change',async e=>{const files=[...e.target.files];if(!files.length)return;try{for(const f of files){const videoFile=f.type.startsWith('video/');await updateTrack({name:f.name,title:f.name.replace(/\.[^.]+$/,''),type:f.type,kind:videoFile?'video':'audio',blob:f,addedAt:Date.now(),favorite:false,artist:'',album:'',uploadDate:'',details:''});}await refresh();alert('音楽・動画を保存したよ！');}catch(err){alert('保存できなかったよ。空き容量やファイル形式を確認してね。');}e.target.value='';});
+function stopPlayers(){audio.pause();video.pause();audio.removeAttribute('src');video.removeAttribute('src');audio.load();video.load();if(currentUrl){URL.revokeObjectURL(currentUrl);currentUrl=null;}}
+async function playTrack(id){const t=tracks.find(x=>x.id===id)||await new Promise((res,rej)=>{let r=db.transaction('tracks').objectStore('tracks').get(id);r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});if(!t)return;stopPlayers();currentId=id;currentUrl=URL.createObjectURL(t.blob);$('playingTitle').textContent=titleOf(t);$('playingSub').textContent=[t.artist,t.album].filter(Boolean).join(' ・ ')||' ';$('videoArea').classList.toggle('hidden',!isVideo(t));$('audioArea').classList.toggle('hidden',isVideo(t));if(isVideo(t)){video.src=currentUrl;video.play().catch(()=>{});$('audioPlayer').style.display='none'}else{audio.src=currentUrl;audio.play().catch(()=>{});$('audioPlayer').style.display='block'}$('libraryPanel').classList.add('hidden');$('playerScreen').classList.add('show');$('miniPlayer').classList.add('show');updateMini(t);}
+function updateMini(t){$('miniTitle').textContent=titleOf(t);$('miniSub').textContent=(t.artist||'アーティスト未設定')+' ・ タップで再生画面';$('miniIcon').textContent=isVideo(t)?'▶':'♫';$('playerFavorite').textContent=t.favorite?'♥ お気に入り済み':'♡ お気に入り';}
+function backToList(){$('playerScreen').classList.remove('show');$('libraryPanel').classList.remove('hidden');}
+$('backButton').onclick=backToList;$('miniOpen').onclick=()=>{if(currentId!==null)playTrack(currentId)};
+$('miniClose').onclick=()=>{$('miniPlayer').classList.remove('show');stopPlayers();currentId=null};
+$('miniPlay').onclick=()=>{const el=currentId!==null&&tracks.find(t=>t.id===currentId)&&isVideo(tracks.find(t=>t.id===currentId))?video:audio;if(!el.src)return;if(el.paused)el.play();else el.pause();};
+$('playPause').onclick=()=>{const el=!$('videoArea').classList.contains('hidden')?video:audio;if(el.paused)el.play();else el.pause()};
+function nextTrack(dir){const a=tracks.slice().sort((x,y)=>(x.addedAt||0)-(y.addedAt||0));let i=a.findIndex(t=>t.id===currentId);i=(i+dir+a.length)%a.length;if(a[i])playTrack(a[i].id)}
+$('prevButton').onclick=()=>nextTrack(-1);$('nextButton').onclick=()=>nextTrack(1);
+$('playerFavorite').onclick=async()=>{const t=tracks.find(x=>x.id===currentId);if(t){t.favorite=!t.favorite;await updateTrack(t);await refresh();updateMini(t)}};
+$('editCurrent').onclick=()=>{const t=tracks.find(x=>x.id===currentId);if(t)editTrack(t)};
+async function editTrack(t){const title=prompt('曲名',titleOf(t));if(title===null)return;const artist=prompt('歌っている人',t.artist||'');if(artist===null)return;const album=prompt('アルバム名',t.album||'');if(album===null)return;const date=prompt('投稿日（例：2026-12-09）',t.uploadDate||'');if(date===null)return;const details=prompt('詳細・メモ',t.details||'');if(details===null)return;t.title=title;t.artist=artist;t.album=album;t.uploadDate=date;t.details=details;await updateTrack(t);await refresh();if(currentId===t.id){$('playingTitle').textContent=titleOf(t);$('playingSub').textContent=[t.artist,t.album].filter(Boolean).join(' ・ ');updateMini(t)}}
+function renderCollections(){const v=$('collectionView');v.innerHTML='';if(currentPage==='playlists'){const create=document.createElement('button');create.textContent='＋ プレイリストを作る';create.onclick=()=>{const name=prompt('プレイリスト名');if(!name)return;const p=JSON.parse(localStorage.getItem('myMusicPlaylists')||'[]');p.push({id:Date.now(),name,ids:[]});localStorage.setItem('myMusicPlaylists',JSON.stringify(p));renderCollections()};v.append(create);const ps=JSON.parse(localStorage.getItem('myMusicPlaylists')||'[]');ps.forEach(p=>{const b=document.createElement('button');b.className='ghost';b.style.display='block';b.style.width='100%';b.style.marginTop='8px';b.textContent='☷ '+p.name+' ('+p.ids.length+')';b.onclick=()=>showPlaylistContents(p);v.append(b)});if(!ps.length)v.insertAdjacentHTML('beforeend','<div class="empty">プレイリストはまだないよ</div>');return}
+const key=currentPage==='albums'?'album':'artist';const groups=[...new Set(tracks.map(t=>t[key]).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ja'));groups.forEach(name=>{const b=document.createElement('button');b.className='ghost';b.style.display='block';b.style.width='100%';b.style.margin='6px 0';b.textContent=(key==='album'?'▣ ':'♙ ')+name+'（'+tracks.filter(t=>t[key]===name).length+'曲）';b.onclick=()=>{const v=$('collectionView');v.innerHTML='<h2>'+safeText(name)+'</h2>';tracks.filter(t=>t[key]===name).forEach(t=>v.append(trackRow(t)))};v.append(b)});if(!groups.length)v.innerHTML='<div class="empty">曲情報を編集してアルバム名・歌い手を登録すると、ここに表示されるよ</div>';}
+function showPlaylistContents(p){const v=$('collectionView');v.innerHTML='<h2>'+safeText(p.name)+'</h2>';const add=document.createElement('button');add.textContent='＋ 曲を追加';add.onclick=()=>{const choices=tracks.map(t=>t.id+' : '+titleOf(t)).join('\n');const id=prompt('追加する曲のIDを入力してね。\n'+choices);if(id===null)return;const n=Number(id.split(':')[0]);if(tracks.some(t=>t.id===n)&&!p.ids.includes(n)){p.ids.push(n);savePlaylists();showPlaylistContents(p)}};v.append(add);p.ids.map(id=>tracks.find(t=>t.id===id)).filter(Boolean).forEach(t=>v.append(trackRow(t)));const del=document.createElement('button');del.className='danger';del.style.marginTop='12px';del.textContent='プレイリストを削除';del.onclick=()=>{if(confirm('このプレイリストを削除する？')){let ps=JSON.parse(localStorage.getItem('myMusicPlaylists')||'[]').filter(x=>x.id!==p.id);localStorage.setItem('myMusicPlaylists',JSON.stringify(ps));renderCollections()}};v.append(del);}
+function savePlaylists(){localStorage.setItem('myMusicPlaylists',JSON.stringify(JSON.parse(localStorage.getItem('myMusicPlaylists')||'[]')))}
+function renderSecret(){const v=$('secretView');if(secretUnlocked){v.innerHTML='<h2>🔒 シークレット</h2><p class="hint">ここに秘密にしておきたい曲を登録できるようにする予定だよ。曲一覧の曲を秘密ページへ移す機能は今後追加できるよ。</p><button class="ghost" id="lockSecret">ロックする</button>'; $('lockSecret').onclick=()=>{secretUnlocked=false;renderSecret()};return}
+v.innerHTML='<h2>🔒 シークレットページ</h2><p class="hint">初回は自分で暗証番号を設定してね。暗証番号はこのブラウザ内に保存されるよ。</p><input id="pinInput" type="password" inputmode="numeric" placeholder="暗証番号"><button id="pinGo" style="margin-top:10px">開く</button><p class="hint">注意：このPINは簡易ロックだよ。端末やブラウザのデータを見られると解除される可能性があるため、強い秘密保護には使わないでね。</p>';
+$('pinGo').onclick=()=>{const pin=$('pinInput').value;if(!pin)return alert('暗証番号を入力してね');const saved=localStorage.getItem('myMusicSecretPin');if(!saved){localStorage.setItem('myMusicSecretPin',pin);secretUnlocked=true;alert('暗証番号を設定したよ');renderSecret()}else if(pin===saved){secretUnlocked=true;renderSecret()}else alert('暗証番号が違うよ');};}
+function renderSettings(){const v=$('settingsView');v.innerHTML=`<h2>⚙ デザイン・設定</h2><p class="hint">テーマカラー</p><div class="toolbar"><button data-theme="#dcecff|#e9ddff">🩵 水色×紫</button><button data-theme="#ffe1ed|#f5ddff">🌸 ピンク</button><button data-theme="#e0f4e7|#dcecff">🍀 ミント</button><button data-theme="#fff0d9|#ffe1ed">🍮 クリーム</button></div><hr><p class="hint">好きな色を選ぶ</p><div class="form-grid"><label>メイン<input type="color" id="mainColor" value="#dcecff"></label><label>サブ<input type="color" id="subColor" value="#e9ddff"></label></div><button id="applyColors" style="margin-top:10px">色を適用</button><hr><p class="hint">背景写真（3MB以下）</p><input type="file" id="backgroundFile" accept="image/*"><button class="ghost" id="clearBg">背景写真を消す</button><hr><p class="hint">データについて：音楽・動画ファイルはこの端末のブラウザ内に保存され、GitHubにはアップロードされないよ。ブラウザのデータ削除で消える場合があるので、大切な元ファイルは端末にも残してね。</p>`;
+v.querySelectorAll('[data-theme]').forEach(b=>b.onclick=()=>{const [m,s]=b.dataset.theme.split('|');setTheme(m,s)});$('applyColors').onclick=()=>setTheme($('mainColor').value,$('subColor').value);$('backgroundFile').onchange=e=>{const f=e.target.files[0];if(!f)return;if(f.size>3*1024*1024)return alert('3MB以下の画像を選んでね');const r=new FileReader();r.onload=()=>{try{localStorage.setItem('myMusicBackground',r.result);document.body.style.backgroundImage=`linear-gradient(#0b123055,#0b123055),url("${r.result}")`;document.body.style.backgroundSize='cover';}catch(err){alert('保存できなかったよ')}};r.readAsDataURL(f)};$('clearBg').onclick=()=>{localStorage.removeItem('myMusicBackground');document.body.style.backgroundImage='';};}
+function setTheme(m,s){document.documentElement.style.setProperty('--main',m);document.documentElement.style.setProperty('--sub',s);localStorage.setItem('myMusicMain',m);localStorage.setItem('myMusicSub',s)}
+async function init(){try{await openDB();await refresh();const m=localStorage.getItem('myMusicMain'),s=localStorage.getItem('myMusicSub');if(m&&s)setTheme(m,s);const bg=localStorage.getItem('myMusicBackground');if(bg){document.body.style.backgroundImage=`linear-gradient(#0b123055,#0b123055),url("${bg}")`;document.body.style.backgroundSize='cover';}showPage('songs');}catch(e){alert('保存データを読み込めなかったよ。ブラウザのIndexedDB設定を確認してね。');}}
+init();
+</script>
+</body>
+</html>
